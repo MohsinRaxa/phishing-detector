@@ -184,6 +184,17 @@ def registered_domain(hostname):
     return ".".join(labels[-2:])
 
 
+def whois_says_not_registered(error):
+    """True if a WHOIS error means that the domain has no registration record."""
+    if type(error).__name__ == "WhoisDomainNotFoundError":
+        return True
+    text = str(error).lower()
+    return any(
+        hint in text
+        for hint in ("no match", "not found", "no entries found", "no data found")
+    )
+
+
 def is_ip_address(hostname):
     try:
         ipaddress.ip_address(hostname)
@@ -275,8 +286,20 @@ def check_url_details(target_url):
             st.info(f"ℹ️ No creation date available for `{safe(whois_domain)}`")
             findings.append(f"Domain {whois_domain}: no WHOIS creation date available.")
     except Exception as error:
-        st.warning(f"❔ WHOIS lookup failed for `{safe(whois_domain)}`: {safe(error)}")
-        findings.append(f"Domain {whois_domain}: WHOIS lookup failed.")
+        if whois_says_not_registered(error):
+            st.error(
+                f"🚫 `{safe(whois_domain)}` is not registered "
+                "(WHOIS found no record). Fake phishing domains are often unregistered."
+            )
+            findings.append(
+                f"Domain {whois_domain}: WHOIS found NO registration record, so the "
+                "domain appears not to be registered (negative signal)."
+            )
+        else:
+            st.warning(
+                f"❔ WHOIS lookup failed for `{safe(whois_domain)}`: {safe(error, 80)}"
+            )
+            findings.append(f"Domain {whois_domain}: WHOIS lookup failed.")
 
     return findings
 
@@ -382,17 +405,24 @@ def analyze_email_chunks(message_body):
     return findings, errors
 
 
-def generate_security_assessment(sender_address, technical_findings, chunk_findings):
+def generate_security_assessment(
+    sender_address, technical_findings, chunk_findings, coverage_notes=None
+):
     """Request the final AI assessment using AI and technical findings."""
     technical_text = "\n".join(f"- {item}" for item in technical_findings)
     chunk_text = "\n\n".join(chunk_findings)
+    coverage_text = "\n".join(f"- {note}" for note in (coverage_notes or []))
 
     assessment_prompt = (
         f"Sender address: {sender_address}\n\n"
         "Results of automated technical checks (DNS, URL and WHOIS):\n"
         f"{technical_text or '- none available'}\n\n"
-        "Per-chunk analyses of the email content:\n\n"
+        "Per-chunk analyses of the email content. These analyses were made by "
+        "reading the full email text; the email text itself is not repeated "
+        "here, so do not say that the email body is missing:\n\n"
         f"{chunk_text}\n\n"
+        + (f"Coverage notes:\n{coverage_text}\n\n" if coverage_text else "")
+        +
         "Rules for your assessment:\n"
         "- Base the risk level on evidence that is present, not on missing "
         "details. A short plain-text email has no logos, headers or "
@@ -499,8 +529,19 @@ if st.button("Analyze for Phishing"):
     if individual_analyses:
         with st.expander("🧩 Individual chunk findings"):
             st.markdown("\n\n".join(individual_analyses))
+        coverage_notes = []
+        total_chunks = len(divide_into_chunks(email_body))
+        if total_chunks > MAX_CHUNKS:
+            coverage_notes.append(
+                f"The email has {total_chunks} chunks; only the first {MAX_CHUNKS} "
+                "were analyzed."
+            )
+        if chunk_errors:
+            coverage_notes.append(
+                f"{len(chunk_errors)} chunk(s) could not be analyzed because of errors."
+            )
         generate_security_assessment(
-            sender_address, technical_findings, individual_analyses
+            sender_address, technical_findings, individual_analyses, coverage_notes
         )
     else:
         st.error("The AI analysis could not be completed; see the errors above.")
