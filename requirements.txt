@@ -1,0 +1,6 @@
+streamlit>=1.35
+requests>=2.31
+dnspython>=2.4
+validators>=0.22
+python-whois>=0.9
+beautifulsoup4>=4.12
